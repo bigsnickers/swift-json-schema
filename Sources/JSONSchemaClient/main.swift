@@ -2,6 +2,7 @@ import Foundation
 import JSONSchema
 import JSONSchemaBuilder
 import JSONSchemaConversion
+import JSONSchemaCodeGeneration
 
 // MARK: - Type Definitions
 
@@ -212,8 +213,94 @@ func runDemo() {
 
 }
 
+@available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *)
+func runCodeGenerationDemo() {
+  print("\n=== Code Generation Demo ===\n")
+  
+  // Example 1: Simple object
+  do {
+    let schemaJSON = """
+    {
+      "type": "object",
+      "title": "Person",
+      "properties": {
+        "firstName": { "type": "string", "description": "Person's first name" },
+        "lastName": { "type": "string" },
+        "age": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["firstName", "age"]
+    }
+    """
+    
+    let schema = try Schema(instance: schemaJSON)
+    let swiftCode = try schema.generateSwiftCode()
+    
+    print("Example 1: Simple Object")
+    print(swiftCode)
+    print()
+  } catch {
+    print("Error in example 1: \(error)")
+  }
+  
+  // Example 2: Enum
+  do {
+    let schemaJSON = """
+    {
+      "type": "string",
+      "title": "Status",
+      "enum": ["active", "inactive", "pending"]
+    }
+    """
+    
+    let schema = try Schema(instance: schemaJSON)
+    let swiftCode = try schema.generateSwiftCode()
+    
+    print("Example 2: Enum")
+    print(swiftCode)
+    print()
+  } catch {
+    print("Error in example 2: \(error)")
+  }
+  
+  // Example 3: Nested objects
+  do {
+    let schemaJSON = """
+    {
+      "type": "object",
+      "title": "User",
+      "properties": {
+        "name": { "type": "string" },
+        "address": {
+          "type": "object",
+          "title": "Address",
+          "properties": {
+            "street": { "type": "string" },
+            "city": { "type": "string" }
+          },
+          "required": ["street", "city"]
+        },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+    """
+    
+    let schema = try Schema(instance: schemaJSON)
+    let swiftCode = try schema.generateSwiftCode()
+    
+    print("Example 3: Nested Objects and Arrays")
+    print(swiftCode)
+    print()
+  } catch {
+    print("Error in example 3: \(error)")
+  }
+}
+
 if #available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *) {
   runDemo()
+  runCodeGenerationDemo()
 } else {
   print("This demo requires macOS 14.0+, iOS 17.0+, watchOS 10.0+, or tvOS 17.0+")
 }

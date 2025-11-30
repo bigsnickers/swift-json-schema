@@ -26,15 +26,24 @@ let package = Package(
       name: "JSONSchemaClient",
       targets: ["JSONSchemaClient"]
     ),
+    .executable(
+      name: "json-schema-codegen",
+      targets: ["JSONSchemaCodeGenCLI"]
+    ),
     .library(
       name: "JSONSchemaConversion",
       targets: ["JSONSchemaConversion"]
+    ),
+    .library(
+      name: "JSONSchemaCodeGeneration",
+      targets: ["JSONSchemaCodeGeneration"]
     ),
   ],
   dependencies: [
     .package(url: "https://github.com/swiftlang/swift-docc-plugin", from: "1.0.0"),
     .package(url: "https://github.com/swiftlang/swift-syntax.git", "600.0.1"..<"700.0.0"),
     .package(url: "https://github.com/pointfreeco/swift-snapshot-testing", from: "1.17.6"),
+    .package(url: "https://github.com/apple/swift-argument-parser", from: "1.3.0"),
   ],
   targets: [
     // Library that defines the JSON schema related types.
@@ -100,6 +109,7 @@ let package = Package(
         "JSONSchemaBuilder",
         "JSONSchemaMacro",
         "JSONSchemaConversion",
+        "JSONSchemaCodeGeneration",
       ]
     ),
 
@@ -129,6 +139,30 @@ let package = Package(
       name: "JSONSchemaConversionTests",
       dependencies: [
         "JSONSchemaConversion"
+      ]
+    ),
+
+    // Library for generating Swift code from JSON schemas.
+    .target(
+      name: "JSONSchemaCodeGeneration",
+      dependencies: [
+        "JSONSchema",
+      ]
+    ),
+    .testTarget(
+      name: "JSONSchemaCodeGenerationTests",
+      dependencies: [
+        "JSONSchemaCodeGeneration",
+      ]
+    ),
+
+    // CLI tool for generating Swift code from JSON schemas.
+    .executableTarget(
+      name: "JSONSchemaCodeGenCLI",
+      dependencies: [
+        "JSONSchema",
+        "JSONSchemaCodeGeneration",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ]
     ),
   ]
