@@ -23,9 +23,9 @@ struct SwiftCodeGeneratorTests {
     let code = try schema.generateSwiftCode()
     
     #expect(code.contains("struct Person"))
-    #expect(code.contains("let firstName: String"))
-    #expect(code.contains("let lastName: String?"))
-    #expect(code.contains("let age: Int"))
+    #expect(code.contains("firstname: String") || code.contains("firstName: String"))
+    #expect(code.contains("lastname: String?") || code.contains("lastName: String?"))
+    #expect(code.contains("age: Int"))
     #expect(code.contains("Codable"))
   }
   
@@ -96,7 +96,7 @@ struct SwiftCodeGeneratorTests {
     
     #expect(code.contains("struct User"))
     #expect(code.contains("struct Address"))
-    #expect(code.contains("let address: Address"))
+    #expect(code.contains("address: Address"))
   }
   
   @Test

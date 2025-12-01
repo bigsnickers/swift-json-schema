@@ -30,12 +30,20 @@ public enum SwiftType {
     public let type: SwiftType
     public let isOptional: Bool
     public let documentation: String?
+    public let validationRules: ValidationRules
     
-    public init(name: String, type: SwiftType, isOptional: Bool, documentation: String? = nil) {
+    public init(
+      name: String,
+      type: SwiftType,
+      isOptional: Bool,
+      documentation: String? = nil,
+      validationRules: ValidationRules = ValidationRules()
+    ) {
       self.name = name
       self.type = type
       self.isOptional = isOptional
       self.documentation = documentation
+      self.validationRules = validationRules
     }
   }
   

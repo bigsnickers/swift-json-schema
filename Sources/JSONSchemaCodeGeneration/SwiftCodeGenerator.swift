@@ -262,13 +262,17 @@ public struct SwiftCodeGenerator {
         ? (value.object?["description"]?.string ?? value.object?["title"]?.string)
         : nil
       
+      // Extract validation rules
+      let validationRules = value.object.map { ValidationRules.extract(from: $0) } ?? ValidationRules()
+      
       let finalType = isRequired ? propertyType : .optional(propertyType)
       
       properties.append(.init(
         name: propertyName,
         type: finalType,
         isOptional: !isRequired,
-        documentation: documentation
+        documentation: documentation,
+        validationRules: validationRules
       ))
     }
     

@@ -1,5 +1,4 @@
 import Foundation
-import JSONSchema
 
 /// Writes Swift code from SwiftType definitions.
 public struct CodeWriter {
@@ -12,7 +11,7 @@ public struct CodeWriter {
     }
     
     /// Generate Swift code for a type
-    public func write(_ type: SwiftType, depth: Int = 0) -> String {
+    public func write(_ type: SwiftType, depth: Int = 0, includeWrappers: Bool = false) -> String {
         let indent = String(repeating: indentation, count: depth)
         
         switch type {
@@ -40,7 +39,16 @@ public struct CodeWriter {
                     }
                 }
                 let escapedPropertyName = TypeNamingStrategy.escapeSwiftKeyword(property.name)
-                code += "\(indent)\(indentation)public let \(escapedPropertyName): \(property.type.typeName)\(lineBreak)"
+                
+                // Generate property with validation wrapper if needed
+                let propertyDeclaration = generatePropertyDeclaration(
+                    property: property,
+                    escapedName: escapedPropertyName,
+                    indent: indent,
+                    indentation: indentation,
+                    lineBreak: lineBreak
+                )
+                code += propertyDeclaration
                 
                 // Add empty line between properties (except after last one)
                 if index < properties.count - 1 {
@@ -66,7 +74,7 @@ public struct CodeWriter {
                 // Write parameters
                 let parameters = sortedProperties.enumerated().map { index, property in
                     let paramName = TypeNamingStrategy.escapeSwiftKeyword(property.name)
-                    let paramType = property.type.typeName
+                    let paramType = getParameterType(for: property)
                     let defaultValue = property.isOptional ? " = nil" : ""
                     return "\(paramName): \(paramType)\(defaultValue)"
                 }
@@ -83,13 +91,31 @@ public struct CodeWriter {
                     code += parameters.joined(separator: ",\(lineBreak)\(indent)\(indentation)\(initIndent)")
                 }
                 
-                code += ") {\(lineBreak)"
+                // Check if any property has validation rules - if so, init must be throwing
+                let hasValidationRules = properties.contains { $0.validationRules.hasRules && !$0.isOptional }
+                code += hasValidationRules ? ") throws {\(lineBreak)" : ") {\(lineBreak)"
+                
+                // Generate validation calls before assignments
+                var hasValidations = false
+                for property in sortedProperties {
+                    let escapedPropertyName = TypeNamingStrategy.escapeSwiftKeyword(property.name)
+                    if property.validationRules.hasRules && !property.isOptional {
+                        let validationCall = generateValidationCall(property: property, escapedName: escapedPropertyName)
+                        code += "\(indent)\(indentation)\(indentation)\(validationCall)\(lineBreak)"
+                        hasValidations = true
+                    }
+                }
+                
+                // Add empty line between validations and assignments if there are validations
+                if hasValidations {
+                    code += lineBreak
+                }
                 
                 // Write assignments (in the same order as parameters)
                 // Assignments should be indented 4 spaces from "public init("
                 for property in sortedProperties {
                     let escapedPropertyName = TypeNamingStrategy.escapeSwiftKeyword(property.name)
-                    code += "\(indent)\(indentation)\(indentation)\(indentation)self.\(escapedPropertyName) = \(escapedPropertyName)\(lineBreak)"
+                    code += "\(indent)\(indentation)\(indentation)self.\(escapedPropertyName) = \(escapedPropertyName)\(lineBreak)"
                 }
                 
                 code += "\(indent)\(indentation)}\(lineBreak)"
@@ -142,7 +168,30 @@ public struct CodeWriter {
     
     /// Generate Swift code for multiple types
     public func write(_ types: [SwiftType], depth: Int = 0) -> String {
-        types.map { write($0, depth: depth) }.joined(separator: lineBreak + lineBreak)
+        // No inline wrappers - validators are in separate files
+        return types.map { write($0, depth: depth) }.joined(separator: lineBreak + lineBreak)
+    }
+    
+    /// Generate property declaration
+    private func generatePropertyDeclaration(
+        property: SwiftType.Property,
+        escapedName: String,
+        indent: String,
+        indentation: String,
+        lineBreak: String
+    ) -> String {
+        // Always generate regular properties - validation happens in init
+        return "\(indent)\(indentation)public let \(escapedName): \(property.type.typeName)\(lineBreak)"
+    }
+    
+    /// Unwrap optional type to get base type
+    private func unwrapOptionalType(_ type: SwiftType) -> SwiftType {
+        switch type {
+        case .optional(let wrapped):
+            return unwrapOptionalType(wrapped)
+        default:
+            return type
+        }
     }
     
     /// Convert HTML documentation to Swift DocC format
@@ -245,6 +294,129 @@ public struct CodeWriter {
         // We'll keep newlines as they are - Swift DocC will handle them
         
         return cleaned
+    }
+    
+    /// Get parameter type for initializer
+    private func getParameterType(for property: SwiftType.Property) -> String {
+        return property.type.typeName
+    }
+    
+    /// Generate validation call for a property
+    private func generateValidationCall(property: SwiftType.Property, escapedName: String) -> String {
+        let rules = property.validationRules
+        guard rules.hasRules else { return "" }
+        
+        let baseType = unwrapOptionalType(property.type)
+        let validatorName: String
+        let optionsString: String
+        
+        switch baseType {
+        case .primitive("String"):
+            validatorName = "StringValidator"
+            optionsString = buildStringValidatorOptions(rules: rules)
+        case .primitive("Int"):
+            validatorName = "IntValidator"
+            optionsString = buildIntValidatorOptions(rules: rules)
+        case .primitive("Double"):
+            validatorName = "DoubleValidator"
+            optionsString = buildDoubleValidatorOptions(rules: rules)
+        case .array(let element):
+            validatorName = "ArrayValidator"
+            optionsString = buildArrayValidatorOptions(rules: rules, elementType: element.typeName)
+        default:
+            return ""
+        }
+        
+        return "try \(validatorName)(options: [\(optionsString)]).validate(\(escapedName))"
+    }
+    
+    /// Build options array for StringValidator
+    private func buildStringValidatorOptions(rules: ValidationRules) -> String {
+        var options: [String] = []
+        if let minLength = rules.minLength {
+            options.append(".minLength(\(minLength))")
+        }
+        if let maxLength = rules.maxLength {
+            options.append(".maxLength(\(maxLength))")
+        }
+        if let pattern = rules.pattern {
+            options.append(".pattern(\"\(pattern)\")")
+        }
+        if let format = rules.format {
+            let formatEnum = convertFormatToEnum(format)
+            options.append(".format(.\(formatEnum))")
+        }
+        
+        return options.joined(separator: ", ")
+    }
+    
+    /// Convert format string to enum case name
+    private func convertFormatToEnum(_ format: String) -> String {
+        // Convert "date-time" to "dateTime", "idn-email" to "idnEmail", etc.
+        let parts = format.split(separator: "-")
+        guard let first = parts.first else { return format }
+        let camelCase = String(first) + parts.dropFirst().map { $0.capitalized }.joined()
+        return camelCase
+    }
+    
+    /// Build options array for IntValidator
+    private func buildIntValidatorOptions(rules: ValidationRules) -> String {
+        var options: [String] = []
+        if let minimum = rules.minimum {
+            options.append(".minimum(\(Int(minimum)))")
+        }
+        if let maximum = rules.maximum {
+            options.append(".maximum(\(Int(maximum)))")
+        }
+        if let exclusiveMinimum = rules.exclusiveMinimum {
+            options.append(".exclusiveMinimum(\(Int(exclusiveMinimum)))")
+        }
+        if let exclusiveMaximum = rules.exclusiveMaximum {
+            options.append(".exclusiveMaximum(\(Int(exclusiveMaximum)))")
+        }
+        if let multipleOf = rules.multipleOf {
+            options.append(".multipleOf(\(Int(multipleOf)))")
+        }
+        
+        return options.joined(separator: ", ")
+    }
+    
+    /// Build options array for DoubleValidator
+    private func buildDoubleValidatorOptions(rules: ValidationRules) -> String {
+        var options: [String] = []
+        if let minimum = rules.minimum {
+            options.append(".minimum(\(minimum))")
+        }
+        if let maximum = rules.maximum {
+            options.append(".maximum(\(maximum))")
+        }
+        if let exclusiveMinimum = rules.exclusiveMinimum {
+            options.append(".exclusiveMinimum(\(exclusiveMinimum))")
+        }
+        if let exclusiveMaximum = rules.exclusiveMaximum {
+            options.append(".exclusiveMaximum(\(exclusiveMaximum))")
+        }
+        if let multipleOf = rules.multipleOf {
+            options.append(".multipleOf(\(multipleOf))")
+        }
+        
+        return options.joined(separator: ", ")
+    }
+    
+    /// Build options array for ArrayValidator
+    private func buildArrayValidatorOptions(rules: ValidationRules, elementType: String) -> String {
+        var options: [String] = []
+        if let minItems = rules.minItems {
+            options.append(".minItems(\(minItems))")
+        }
+        if let maxItems = rules.maxItems {
+            options.append(".maxItems(\(maxItems))")
+        }
+        if rules.uniqueItems == true {
+            options.append(".uniqueItems")
+        }
+        
+        return options.joined(separator: ", ")
     }
 }
 

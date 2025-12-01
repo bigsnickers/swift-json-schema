@@ -81,9 +81,9 @@ struct JSONSchemaCodeGen: AsyncParsableCommand {
     // If generating package, files go to Sources/ directly
     let baseOutputURL: URL
     if generatePackage {
-      baseOutputURL = outputURL.appendingPathComponent("Sources")
+      baseOutputURL = outputURL.appendingPathComponent("Sources/Models")
     } else {
-      baseOutputURL = outputURL
+      baseOutputURL = outputURL.appendingPathComponent("Models")
     }
 
     // Create output directory if it doesn't exist
@@ -115,6 +115,7 @@ struct JSONSchemaCodeGen: AsyncParsableCommand {
 
     var successCount = 0
     var errorCount = 0
+    var needsValidators = false
 
     // Process each schema file
     for schemaFile in schemaFiles {
@@ -170,6 +171,12 @@ struct JSONSchemaCodeGen: AsyncParsableCommand {
         if verbose {
           print("✓ Generated: \(outputFile.path)")
         }
+        
+        // Track if we need validators
+        if swiftCode.contains("try StringValidator") || swiftCode.contains("try IntValidator") || 
+           swiftCode.contains("try DoubleValidator") || swiftCode.contains("try ArrayValidator") {
+          needsValidators = true
+        }
 
         successCount += 1
       } catch {
@@ -195,6 +202,17 @@ struct JSONSchemaCodeGen: AsyncParsableCommand {
       try generatePackageSwift(in: outputURL, schemaCount: successCount)
       if verbose {
         print("✓ Generated Package.swift and README.md")
+      }
+    }
+    
+    // Generate validators if needed
+    if needsValidators {
+      try generateValidators(in: outputURL)
+      // Generate ValidationError enum
+      let validationErrorURL = outputURL.appendingPathComponent("Sources/Validation/ValidationError.swift")
+      try generateValidationError().write(to: validationErrorURL, atomically: true, encoding: .utf8)
+      if verbose {
+        print("✓ Generated: \(validationErrorURL.path)")
       }
     }
   }
@@ -391,7 +409,8 @@ struct JSONSchemaCodeGen: AsyncParsableCommand {
     // Generate code with custom root name
     var generator = SwiftCodeGenerator()
     let code = try generator.generate(from: rawSchema, rootName: typeName)
-
+    
+    // No imports needed - property wrappers are generated inline
     return code
   }
 
@@ -482,7 +501,7 @@ struct JSONSchemaCodeGen: AsyncParsableCommand {
     if let customName = packageName, !customName.isEmpty {
       finalPackageName = TypeNamingStrategy.swiftIdentifier(from: customName)
     } else {
-      var name = outputURL.lastPathComponent.isEmpty ? "Generated" : outputURL.lastPathComponent
+      let name = outputURL.lastPathComponent.isEmpty ? "Generated" : outputURL.lastPathComponent
       finalPackageName = TypeNamingStrategy.swiftIdentifier(from: name)
     }
 
@@ -565,8 +584,289 @@ struct JSONSchemaCodeGen: AsyncParsableCommand {
     }
     return version.replacingOccurrences(of: ".", with: "")
   }
+  
+  // MARK: - Validation Generation
+  
+  /// Generate validators in Sources/Validation/ folder
+  private func generateValidators(in outputURL: URL) throws {
+    let sourcesURL = outputURL.appendingPathComponent("Sources")
+    let validationURL = sourcesURL.appendingPathComponent("Validation")
+    
+    // Create Validation directory if it doesn't exist
+    try FileManager.default.createDirectory(
+      at: validationURL,
+      withIntermediateDirectories: true,
+      attributes: nil
+    )
+    
+    // Generate validators
+    let validators = [
+      generateStringValidator(),
+      generateIntValidator(),
+      generateDoubleValidator(),
+      generateArrayValidator()
+    ]
+    
+    for (name, code) in validators {
+      let fileURL = validationURL.appendingPathComponent("\(name).swift")
+      try code.write(to: fileURL, atomically: true, encoding: .utf8)
+      if verbose {
+        print("✓ Generated: \(fileURL.path)")
+      }
+    }
+  }
+  
+  private func generateStringValidator() -> (String, String) {
+    let code = """
+import Foundation
 
+public enum StringFormat: String, Codable {
+  case dateTime = "date-time"
+  case date = "date"
+  case time = "time"
+  case email = "email"
+  case idnEmail = "idn-email"
+  case hostname = "hostname"
+  case idnHostname = "idn-hostname"
+  case ipv4 = "ipv4"
+  case ipv6 = "ipv6"
+  case uri = "uri"
+  case uriReference = "uri-reference"
+  case iri = "iri"
+  case iriReference = "iri-reference"
+  case uuid = "uuid"
+  case uriTemplate = "uri-template"
+  case jsonPointer = "json-pointer"
+  case relativeJsonPointer = "relative-json-pointer"
+  case regex = "regex"
 }
+
+public enum StringValidatorOption {
+  case minLength(Int)
+  case maxLength(Int)
+  case pattern(String)
+  case format(StringFormat)
+}
+
+public struct StringValidator {
+  private let options: [StringValidatorOption]
+  
+  public init(options: [StringValidatorOption]) {
+    self.options = options
+  }
+  
+  public func validate(_ value: String) throws {
+    for option in options {
+      switch option {
+      case .minLength(let minLength):
+        if value.count < minLength {
+          throw ValidationError.stringTooShort(actual: value.count, minimum: minLength)
+        }
+      case .maxLength(let maxLength):
+        if value.count > maxLength {
+          throw ValidationError.stringTooLong(actual: value.count, maximum: maxLength)
+        }
+      case .pattern(let pattern):
+        let regex = try NSRegularExpression(pattern: pattern)
+        let range = NSRange(value.startIndex..., in: value)
+        if regex.firstMatch(in: value, range: range) == nil {
+          throw ValidationError.stringPatternMismatch(value: value, pattern: pattern)
+        }
+      case .format(let format):
+        // Format validation logic
+        switch format {
+        case .dateTime:
+          let formatter = ISO8601DateFormatter()
+          if formatter.date(from: value) == nil {
+            throw ValidationError.stringFormatMismatch(value: value, format: format.rawValue)
+          }
+        case .email:
+          let emailRegex = #"^[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}$"#
+          let predicate = NSPredicate(format: "SELF MATCHES[c] %@", emailRegex)
+          if !predicate.evaluate(with: value) {
+            throw ValidationError.stringFormatMismatch(value: value, format: format.rawValue)
+          }
+        // Add other format validations as needed
+        default:
+          break
+        }
+      }
+    }
+  }
+}
+"""
+    return ("StringValidator", code)
+  }
+  
+  private func generateIntValidator() -> (String, String) {
+    let code = """
+import Foundation
+
+public enum IntValidatorOption {
+  case minimum(Int)
+  case maximum(Int)
+  case exclusiveMinimum(Int)
+  case exclusiveMaximum(Int)
+  case multipleOf(Int)
+}
+
+public struct IntValidator {
+  private let options: [IntValidatorOption]
+  
+  public init(options: [IntValidatorOption]) {
+    self.options = options
+  }
+  
+  public func validate(_ value: Int) throws {
+    for option in options {
+      switch option {
+      case .minimum(let minimum):
+        if value < minimum {
+          throw ValidationError.valueTooSmall(actual: Double(value), minimum: Double(minimum))
+        }
+      case .maximum(let maximum):
+        if value > maximum {
+          throw ValidationError.valueTooLarge(actual: Double(value), maximum: Double(maximum))
+        }
+      case .exclusiveMinimum(let exclusiveMinimum):
+        if value <= exclusiveMinimum {
+          throw ValidationError.valueNotGreaterThan(actual: Double(value), exclusiveMinimum: Double(exclusiveMinimum))
+        }
+      case .exclusiveMaximum(let exclusiveMaximum):
+        if value >= exclusiveMaximum {
+          throw ValidationError.valueNotLessThan(actual: Double(value), exclusiveMaximum: Double(exclusiveMaximum))
+        }
+      case .multipleOf(let multipleOf):
+        if value % multipleOf != 0 {
+          throw ValidationError.valueNotMultipleOf(actual: Double(value), multipleOf: Double(multipleOf))
+        }
+      }
+    }
+  }
+}
+"""
+    return ("IntValidator", code)
+  }
+  
+  private func generateDoubleValidator() -> (String, String) {
+    let code = """
+import Foundation
+
+public enum DoubleValidatorOption {
+  case minimum(Double)
+  case maximum(Double)
+  case exclusiveMinimum(Double)
+  case exclusiveMaximum(Double)
+  case multipleOf(Double)
+}
+
+public struct DoubleValidator {
+  private let options: [DoubleValidatorOption]
+  
+  public init(options: [DoubleValidatorOption]) {
+    self.options = options
+  }
+  
+  public func validate(_ value: Double) throws {
+    for option in options {
+      switch option {
+      case .minimum(let minimum):
+        if value < minimum {
+          throw ValidationError.valueTooSmall(actual: value, minimum: minimum)
+        }
+      case .maximum(let maximum):
+        if value > maximum {
+          throw ValidationError.valueTooLarge(actual: value, maximum: maximum)
+        }
+      case .exclusiveMinimum(let exclusiveMinimum):
+        if value <= exclusiveMinimum {
+          throw ValidationError.valueNotGreaterThan(actual: value, exclusiveMinimum: exclusiveMinimum)
+        }
+      case .exclusiveMaximum(let exclusiveMaximum):
+        if value >= exclusiveMaximum {
+          throw ValidationError.valueNotLessThan(actual: value, exclusiveMaximum: exclusiveMaximum)
+        }
+      case .multipleOf(let multipleOf):
+        let remainder = value.truncatingRemainder(dividingBy: multipleOf)
+        if abs(remainder) > 0.0001 {
+          throw ValidationError.valueNotMultipleOf(actual: value, multipleOf: multipleOf)
+        }
+      }
+    }
+  }
+}
+"""
+    return ("DoubleValidator", code)
+  }
+  
+  private func generateArrayValidator() -> (String, String) {
+    let code = """
+import Foundation
+
+public enum ArrayValidatorOption {
+  case minItems(Int)
+  case maxItems(Int)
+  case uniqueItems
+}
+
+public struct ArrayValidator<Element> {
+  private let options: [ArrayValidatorOption]
+  
+  public init(options: [ArrayValidatorOption]) {
+    self.options = options
+  }
+  
+  public func validate(_ value: [Element]) throws {
+    for option in options {
+      switch option {
+      case .minItems(let minItems):
+        if value.count < minItems {
+          throw ValidationError.arrayTooShort(actual: value.count, minimum: minItems)
+        }
+      case .maxItems(let maxItems):
+        if value.count > maxItems {
+          throw ValidationError.arrayTooLong(actual: value.count, maximum: maxItems)
+        }
+      case .uniqueItems:
+        var seen = Set<String>()
+        for item in value {
+          let itemStr = "\\(item)"
+          if seen.contains(itemStr) {
+            throw ValidationError.arrayContainsDuplicates
+          }
+          seen.insert(itemStr)
+        }
+      }
+    }
+  }
+}
+"""
+    return ("ArrayValidator", code)
+  }
+  
+  private func generateValidationError() -> String {
+    return """
+import Foundation
+
+public enum ValidationError: Error {
+  case stringTooShort(actual: Int, minimum: Int)
+  case stringTooLong(actual: Int, maximum: Int)
+  case stringPatternMismatch(value: String, pattern: String)
+  case stringFormatMismatch(value: String, format: String)
+  case valueTooSmall(actual: Double, minimum: Double)
+  case valueTooLarge(actual: Double, maximum: Double)
+  case valueNotGreaterThan(actual: Double, exclusiveMinimum: Double)
+  case valueNotLessThan(actual: Double, exclusiveMaximum: Double)
+  case valueNotMultipleOf(actual: Double, multipleOf: Double)
+  case arrayTooShort(actual: Int, minimum: Int)
+  case arrayTooLong(actual: Int, maximum: Int)
+  case arrayContainsDuplicates
+}
+"""
+  }
+}
+
+// MARK: - Errors
 
 // MARK: - Errors
 
